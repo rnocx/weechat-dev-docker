@@ -3,7 +3,7 @@ ARG WEECHAT_COMMIT
 RUN apt-get update && apt-get install -y --no-install-recommends build-essential cmake ninja-build pkg-config git gettext ca-certificates libncurses-dev libcurl4-gnutls-dev libgcrypt20-dev libgnutls28-dev zlib1g-dev libzstd-dev libaspell-dev python3-dev libperl-dev ruby-dev liblua5.4-dev tcl-dev guile-3.0-dev libnode-dev && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
 RUN git init && git fetch --depth=1 https://github.com/weechat/weechat.git "$WEECHAT_COMMIT" && git checkout --detach FETCH_HEAD
-RUN cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_INSTALL_PREFIX=/usr/local -DBUILD_DOC=OFF -DBUILD_MAN=OFF -DBUILD_TESTS=OFF && cmake --build build --parallel 2 && DESTDIR=/install cmake --install build
+RUN cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_INSTALL_PREFIX=/usr/local -DBUILD_DOC=OFF -DBUILD_MAN=OFF -DBUILD_TESTS=OFF -DBUILD_PLUGIN_PHP=OFF && cmake --build build --parallel 2 && DESTDIR=/install cmake --install build
 FROM debian:trixie-slim
 ARG WEECHAT_COMMIT
 LABEL org.opencontainers.image.revision=$WEECHAT_COMMIT
