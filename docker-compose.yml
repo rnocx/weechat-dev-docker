@@ -1,0 +1,14 @@
+services:
+  weechat:
+    image: ghcr.io/rnocx/weechat-dev-docker:devel
+    restart: unless-stopped
+    stdin_open: true
+    tty: true
+    volumes:
+      - weechat-data:/home/weechat/.weechat
+    ports:
+      - '127.0.0.1:9001:9001'
+    cap_drop: [ALL]
+    security_opt: ['no-new-privileges:true']
+volumes:
+  weechat-data:
