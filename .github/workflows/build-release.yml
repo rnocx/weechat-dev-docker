@@ -1,0 +1,121 @@
+name: Build WeeChat development images
+on:
+  schedule:
+    - cron: '*/5 * * * *'
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [Dockerfile, .github/workflows/build-release.yml]
+permissions:
+  contents: read
+concurrency:
+  group: weechat-development
+  cancel-in-progress: false
+jobs:
+  check:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    outputs:
+      commit: ${{ steps.check.outputs.commit }}
+      tag: ${{ steps.check.outputs.tag }}
+      changed: ${{ steps.check.outputs.changed }}
+      image: ${{ steps.check.outputs.image }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          commit=$(git ls-remote https://github.com/weechat/weechat.git refs/heads/main | cut -f1)
+          [[ "$commit" =~ ^[0-9a-f]{40}$ ]]
+          recipe=$(sha256sum Dockerfile .github/workflows/build-release.yml | sha256sum | cut -c1-12)
+          tag="dev-${commit:0:12}-$recipe-$(date -u +%Y%m%d)"
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "image=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo changed=false >> "$GITHUB_OUTPUT"
+          else
+            echo changed=true >> "$GITHUB_OUTPUT"
+          fi
+  build:
+    needs: check
+    if: needs.check.outputs.changed == 'true'
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    env:
+      IMAGE: ${{ needs.check.outputs.image }}
+      TAG: ${{ needs.check.outputs.tag }}
+      ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/${{ matrix.arch }}
+          load: true
+          pull: true
+          no-cache: true
+          build-args: WEECHAT_COMMIT=${{ needs.check.outputs.commit }}
+          tags: ${{ env.IMAGE }}:${{ env.TAG }}-${{ matrix.arch }}
+          labels: org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+      - name: Test and publish image
+        run: |
+          set -euo pipefail
+          ref="$IMAGE:$TAG-$ARCH"
+          docker run --rm "$ref" --version
+          docker run --rm --entrypoint weechat-headless "$ref" --version
+          docker run --rm --entrypoint sh "$ref" -ec 'find /usr/local/lib -name "*.so" -exec ldd {} \; > /tmp/libs; if grep "not found" /tmp/libs; then exit 1; fi'
+          docker push "$ref"
+  release:
+    needs: [check, build]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      packages: write
+    env:
+      IMAGE: ${{ needs.check.outputs.image }}
+      TAG: ${{ needs.check.outputs.tag }}
+      COMMIT: ${{ needs.check.outputs.commit }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Publish multi-architecture images
+        run: |
+          set -euo pipefail
+          docker buildx imagetools create -t "$IMAGE:$TAG" -t "$IMAGE:latest" -t "$IMAGE:devel" -t "$IMAGE:sha-$COMMIT" "$IMAGE:$TAG-amd64" "$IMAGE:$TAG-arm64"
+          for arch in amd64 arm64; do
+            docker buildx imagetools create -t "$IMAGE:latest-$arch" -t "$IMAGE:devel-$arch" "$IMAGE:$TAG-$arch"
+          done
+      - name: Publish release and corresponding source
+        run: |
+          set -euo pipefail
+          git clone --no-checkout https://github.com/weechat/weechat.git upstream
+          git -C upstream checkout --detach "$COMMIT"
+          git -C upstream archive --format=tar.gz --prefix=weechat/ "$COMMIT" > weechat-source.tar.gz
+          printf 'Upstream: https://github.com/weechat/weechat/commit/%s\n\nDocker: `docker pull %s:%s`\n\nArchitectures: AMD64 and ARM64\n\nRecent upstream commits:\n' "$COMMIT" "$IMAGE" "$TAG" > notes.md
+          git -C upstream log -10 --format='- %h %s' >> notes.md
+          gh release create "$TAG" weechat-source.tar.gz --target "$GITHUB_SHA" --title "WeeChat development ${COMMIT:0:12}" --notes-file notes.md --prerelease
